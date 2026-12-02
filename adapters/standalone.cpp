@@ -23,6 +23,7 @@
 #include <string.hpp>
 #include <library.hpp>
 #include <network.hpp>
+#include <remote.hpp>
 
 #include <getopt.h>
 #include <unistd.h> // for getopt
@@ -262,6 +263,9 @@ int main(int argc, char* argv[]) {
 
 	APP->engine->startFallbackThread();
 
+	INFO("Starting remote control");
+	remote::init(settings::headless);
+
 	// Run context
 	if (settings::headless) {
 		printf("Press enter to exit.\n");
@@ -283,6 +287,9 @@ int main(int argc, char* argv[]) {
 		// APP->window = new window::Window;
 		// APP->window->run();
 	}
+
+	INFO("Stopping remote control");
+	remote::destroy();
 
 	// Destroy context
 	INFO("Deleting context");

@@ -20,6 +20,7 @@
 #include <gamepad.hpp>
 #include <context.hpp>
 #include <patch.hpp>
+#include <remote.hpp>
 #include <settings.hpp>
 #include <plugin.hpp> // used in Window::screenshot
 #include <system.hpp> // used in Window::screenshot
@@ -451,6 +452,7 @@ void Window::step() {
 		cursorPosCallback(win, xpos, ypos);
 	}
 	gamepad::step();
+	remote::step();
 
 	// Set window title
 	std::string windowTitle = APP_NAME + " " + APP_EDITION_NAME + " " + APP_VERSION;

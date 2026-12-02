@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Rack Remote</title>
+<style>
+	:root {
+		--bg: #15161a;
+		--panel: #1f2127;
+		--line: #30333b;
+		--text: #e7e8ec;
+		--dim: #8b8f9a;
+		--accent: #f0a030;
+		--ok: #4cc38a;
+		--bad: #e5534b;
+	}
+	* { box-sizing: border-box; }
+	html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.35 system-ui, sans-serif; }
+	body { touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+	header {
+		position: sticky; top: 0; z-index: 2;
+		display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+		padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line);
+	}
+	header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+	#status { font-size: 13px; color: var(--dim); }
+	#status.ok::before { content: "● "; color: var(--ok); }
+	#status.bad::before { content: "● "; color: var(--bad); }
+	#patch { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+	select, button {
+		font: inherit; color: var(--text); background: #2a2d35; border: 1px solid var(--line);
+		border-radius: 6px; padding: 8px 12px; min-height: 40px;
+	}
+	button:active, button.on { background: var(--accent); color: #111; border-color: var(--accent); }
+	main { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; padding: 12px; }
+	.module { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+	.module h2 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; gap: 8px; }
+	.module h2 small { color: var(--dim); font-weight: 400; }
+	.param { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+	.param:first-of-type { border-top: 0; }
+	.param label { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.param output { font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; }
+	.param .control { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; }
+	input[type=range] { width: 100%; height: 36px; accent-color: var(--accent); }
+	.control button { flex: 1; min-width: 60px; }
+	.empty { color: var(--dim); padding: 24px; }
+</style>
+</head>
+<body>
+<header>
+	<h1>Rack Remote</h1>
+	<span id="status" class="bad">connecting…</span>
+	<div id="patch">
+		<select id="patches"><option value="">Patches…</option></select>
+		<button id="load">Load</button>
+		<button id="save">Save</button>
+	</div>
+</header>
+<main id="modules"><div class="empty">Waiting for Rack…</div></main>
+
+<script>
+"use strict";
+
+// Minimal client for Rack's remote control API (see src/remote/api.cpp).
+let ws = null;
+let nextId = 1;
+const pending = new Map();      // request id -> {resolve, reject}
+const controls = new Map();     // "moduleId:paramId" -> {update(value, display)}
+const active = new Set();       // params the user is touching right now (ignore echoes)
+
+const $ = (sel) => document.querySelector(sel);
+const key = (m, p) => m + ":" + p;
+
+function setStatus(text, ok) {
+	const el = $("#status");
+	el.textContent = text;
+	el.className = ok ? "ok" : "bad";
+}
+
+function request(cmd, args = {}) {
+	return new Promise((resolve, reject) => {
+		const id = nextId++;
+		pending.set(id, {resolve, reject});
+		ws.send(JSON.stringify(Object.assign({id, cmd}, args)));
+	});
+}
+
+// Fire-and-forget: no reply unless there's an error.
+function send(cmd, args = {}) {
+	if (ws && ws.readyState === WebSocket.OPEN)
+		ws.send(JSON.stringify(Object.assign({cmd}, args)));
+}
+
+// Coalesce slider moves to one message per animation frame per param.
+const queued = new Map();
+function setParam(moduleId, paramId, value) {
+	const k = key(moduleId, paramId);
+	if (!queued.has(k))
+		requestAnimationFrame(() => {
+			send("setParam", {moduleId, paramId, value: queued.get(k)});
+			queued.delete(k);
+		});
+	queued.set(k, value);
+}
+
+function connect() {
+	ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+	ws.onopen = async () => {
+		setStatus("connected", true);
+		const hello = await request("hello");
+		document.title = "Rack Remote · " + hello.app + " " + hello.version;
+		await Promise.all([refreshModules(), refreshPatches()]);
+		const sub = await request("subscribe", {all: true});
+		applyChanges(sub.changes);
+	};
+	ws.onmessage = (ev) => {
+		const msg = JSON.parse(ev.data);
+		if (msg.event === "params") applyChanges(msg.changes);
+		else if (msg.event === "modules") { refreshModules(); refreshPatches(); }
+		else if (msg.id !== undefined && pending.has(msg.id)) {
+			const p = pending.get(msg.id);
+			pending.delete(msg.id);
+			msg.ok ? p.resolve(msg.result) : p.reject(new Error(msg.error));
+		}
+		else if (msg.ok === false) console.warn("Rack:", msg.error);
+	};
+	ws.onclose = () => {
+		setStatus("disconnected, retrying…", false);
+		for (const p of pending.values()) p.reject(new Error("disconnected"));
+		pending.clear();
+		setTimeout(connect, 1000);
+	};
+}
+
+function applyChanges(changes) {
+	for (const [m, p, value, display] of changes) {
+		const k = key(m, p);
+		if (active.has(k)) continue;
+		const c = controls.get(k);
+		if (c) c.update(value, display);
+	}
+}
+
+async function refreshModules() {
+	const modules = await request("listModules");
+	const main = $("#modules");
+	main.innerHTML = "";
+	controls.clear();
+	if (!modules.length) {
+		main.innerHTML = '<div class="empty">The patch has no modules.</div>';
+		return;
+	}
+	for (const m of modules) {
+		if (!m.params.length) continue;
+		const card = document.createElement("section");
+		card.className = "module";
+		card.innerHTML = `<h2><span></span><small></small></h2>`;
+		card.querySelector("span").textContent = m.name || m.model;
+		card.querySelector("small").textContent = m.pluginName || "";
+		for (const p of m.params) card.appendChild(buildParam(m, p));
+		main.appendChild(card);
+	}
+}
+
+function buildParam(m, p) {
+	const k = key(m.id, p.id);
+	const row = document.createElement("div");
+	row.className = "param";
+	row.innerHTML = `<label></label><output></output><div class="control"></div>`;
+	row.querySelector("label").textContent = p.name;
+	const out = row.querySelector("output");
+	const ctl = row.querySelector(".control");
+	const showDisplay = (d) => { out.textContent = d + p.unit; };
+	showDisplay(p.display);
+
+	if (p.kind === "button") {
+		// Momentary: max while held, min on release
+		const b = document.createElement("button");
+		b.textContent = p.name;
+		const down = (e) => { e.preventDefault(); active.add(k); b.classList.add("on"); send("setParam", {moduleId: m.id, paramId: p.id, value: p.max}); };
+		const up = () => { if (!active.has(k)) return; active.delete(k); b.classList.remove("on"); send("setParam", {moduleId: m.id, paramId: p.id, value: p.min}); };
+		b.addEventListener("pointerdown", down);
+		b.addEventListener("pointerup", up);
+		b.addEventListener("pointercancel", up);
+		b.addEventListener("pointerleave", up);
+		ctl.appendChild(b);
+		controls.set(k, {update: (v, d) => { b.classList.toggle("on", v > p.min); if (d !== undefined) showDisplay(d); }});
+	}
+	else if (p.kind === "switch" && p.snap && p.max - p.min <= 8) {
+		// Discrete positions as a segmented control
+		const buttons = [];
+		for (let v = p.min; v <= p.max; v++) {
+			const b = document.createElement("button");
+			b.textContent = (p.labels && p.labels[v - p.min]) || String(v);
+			b.addEventListener("click", () => send("setParam", {moduleId: m.id, paramId: p.id, value: v}));
+			buttons.push(b);
+			ctl.appendChild(b);
+		}
+		const update = (value, d) => {
+			buttons.forEach((b, i) => b.classList.toggle("on", Math.round(value) === p.min + i));
+			if (d !== undefined) showDisplay(d);
+		};
+		update(p.value);
+		controls.set(k, {update});
+	}
+	else {
+		const s = document.createElement("input");
+		s.type = "range";
+		s.min = p.min;
+		s.max = p.max;
+		s.step = p.snap ? 1 : "any";
+		s.value = p.value;
+		s.addEventListener("pointerdown", () => active.add(k));
+		const release = () => active.delete(k);
+		s.addEventListener("pointerup", release);
+		s.addEventListener("pointercancel", release);
+		s.addEventListener("input", () => setParam(m.id, p.id, parseFloat(s.value)));
+		s.addEventListener("dblclick", () => { s.value = p.default; setParam(m.id, p.id, p.default); });
+		ctl.appendChild(s);
+		controls.set(k, {update: (v, d) => { s.value = v; if (d !== undefined) showDisplay(d); }});
+	}
+	return row;
+}
+
+async function refreshPatches() {
+	const r = await request("listPatches");
+	const sel = $("#patches");
+	sel.innerHTML = '<option value="">Patches…</option>';
+	for (const name of r.patches) {
+		const o = document.createElement("option");
+		o.value = o.textContent = name;
+		if (r.current && r.current.endsWith("/" + name)) o.selected = true;
+		sel.appendChild(o);
+	}
+}
+
+$("#load").addEventListener("click", async () => {
+	const name = $("#patches").value;
+	if (!name) return;
+	try { await request("loadPatch", {name}); }
+	catch (e) { alert(e.message); }
+});
+
+$("#save").addEventListener("click", async () => {
+	try { await request("savePatch"); setStatus("saved", true); }
+	catch (e) { alert(e.message); }
+});
+
+connect();
+</script>
+</body>
+</html>

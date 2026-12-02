@@ -14,6 +14,7 @@
 #include <history.hpp>
 #include <settings.hpp>
 #include <plugin.hpp>
+#include <remote.hpp>
 
 
 namespace rack {
@@ -100,6 +101,7 @@ void Manager::clear() {
 		APP->history->clear();
 	}
 	APP->engine->clear();
+	remote::surfaceFromJson(NULL);
 }
 
 
@@ -505,6 +507,11 @@ json_t* Manager::toJson() {
 		APP->scene->rack->mergeJson(rootJ);
 	}
 
+	// Touch surface layout for the remote control service
+	json_t* surfaceJ = remote::surfaceToJson();
+	if (surfaceJ)
+		json_object_set_new(rootJ, "remoteSurface", surfaceJ);
+
 	return rootJ;
 }
 
@@ -556,6 +563,9 @@ void Manager::fromJson(json_t* rootJ) {
 	catch (Exception& e) {
 		WARN("Cannot load patch: %s", e.what());
 	}
+
+	// Touch surface layout (absent in patches that never had one, which clears it)
+	remote::surfaceFromJson(json_object_get(rootJ, "remoteSurface"));
 	// At this point, ModuleWidgets and CableWidgets should own all Modules and Cables.
 	// TODO Assert this
 }

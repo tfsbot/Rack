@@ -8,6 +8,7 @@
 // Events pushed to subscribed WebSocket clients:
 //   {"event": "params", "changes": [[moduleId, paramId, value, displayString], ...]}
 //   {"event": "modules", "patch": "/path/to/patch.vcv"}
+//   {"event": "surface", "version": 3}   (touch surface layout replaced; fetch it with getSurface)
 #include <remote.hpp>
 #include "server.hpp"
 
@@ -35,6 +36,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -62,6 +64,34 @@ static std::string lastPatchPath;
 static double lastScanTime = 0.0;
 static std::thread pumpThread;
 static std::atomic<bool> pumpRunning(false);
+
+// Touch surface layout. Opaque JSON owned by the web app, stored in the patch as "remoteSurface".
+// Guarded by a mutex because patch save/load may run outside step() (e.g. the final autosave).
+static std::mutex surfaceMutex;
+static json_t* surface = NULL;
+static int surfaceVersion = 0;
+static int lastSentSurfaceVersion = 0;
+
+
+json_t* surfaceToJson() {
+	std::lock_guard<std::mutex> lock(surfaceMutex);
+	return surface ? json_deep_copy(surface) : NULL;
+}
+
+
+void surfaceFromJson(json_t* surfaceJ) {
+	std::lock_guard<std::mutex> lock(surfaceMutex);
+	if (surface)
+		json_decref(surface);
+	surface = json_is_object(surfaceJ) ? json_deep_copy(surfaceJ) : NULL;
+	surfaceVersion++;
+}
+
+
+static int getSurfaceVersion() {
+	std::lock_guard<std::mutex> lock(surfaceMutex);
+	return surfaceVersion;
+}
 
 
 static json_t* jsonNumber(float f) {
@@ -216,6 +246,29 @@ static bool endsWith(const std::string& s, const std::string& suffix) {
 }
 
 
+/** A relative file name with the given extension that can't escape its directory. */
+static bool isSafeRelativeName(const std::string& name, const std::string& extension) {
+	return !name.empty() && name[0] != '/' && name.find("..") == std::string::npos && name.find('\\') == std::string::npos && endsWith(name, extension);
+}
+
+
+/** Files with the given extension under `dir` (recursively), as sorted paths relative to `dir`. */
+static json_t* listFilesJson(const std::string& dir, const std::string& extension) {
+	json_t* filesJ = json_array();
+	if (!system::isDirectory(dir))
+		return filesJ;
+	std::vector<std::string> entries = system::getEntries(dir, -1);
+	std::sort(entries.begin(), entries.end());
+	for (const std::string& entry : entries) {
+		if (endsWith(entry, extension) && system::isFile(entry) && entry.size() > dir.size() + 1) {
+			std::string rel = entry.substr(dir.size() + 1);
+			json_array_append_new(filesJ, json_string(rel.c_str()));
+		}
+	}
+	return filesJ;
+}
+
+
 /** Collects the current value of each param a client watches, as [[moduleId, paramId, value, display], ...], and updates client.last. */
 static json_t* collectChanges(Client& client, const std::map<int64_t, engine::Module*>& modules, bool force) {
 	json_t* changesJ = json_array();
@@ -311,6 +364,101 @@ static json_t* dispatch(int connId, const std::string& cmd, json_t* reqJ) {
 		return rJ;
 	}
 
+	if (cmd == "setParams") {
+		// Batch set, applied in one UI frame (used for snapshot recall)
+		json_t* paramsJ = json_object_get(reqJ, "params");
+		if (!json_is_array(paramsJ))
+			throw Exception("setParams needs \"params\": [[moduleId, paramId, value], ...]");
+		int applied = 0;
+		size_t i;
+		json_t* pJ;
+		json_array_foreach(paramsJ, i, pJ) {
+			json_t* mJ = json_array_get(pJ, 0);
+			json_t* idJ = json_array_get(pJ, 1);
+			json_t* vJ = json_array_get(pJ, 2);
+			if (!json_is_number(mJ) || !json_is_number(idJ) || !json_is_number(vJ))
+				continue;
+			// Skip params whose module is gone rather than failing the whole snapshot
+			engine::Module* m = APP->engine->getModule((int64_t) json_number_value(mJ));
+			int paramId = (int) json_number_value(idJ);
+			if (!m || paramId < 0 || paramId >= (int) m->paramQuantities.size() || !m->paramQuantities[paramId])
+				continue;
+			m->paramQuantities[paramId]->setValue(json_number_value(vJ));
+			applied++;
+		}
+		json_t* rJ = json_object();
+		json_object_set_new(rJ, "applied", json_integer(applied));
+		return rJ;
+	}
+
+	if (cmd == "getSurface") {
+		json_t* rJ = json_object();
+		json_t* sJ = surfaceToJson();
+		json_object_set_new(rJ, "surface", sJ ? sJ : json_null());
+		json_object_set_new(rJ, "version", json_integer(getSurfaceVersion()));
+		return rJ;
+	}
+
+	if (cmd == "setSurface") {
+		json_t* sJ = json_object_get(reqJ, "surface");
+		if (!json_is_object(sJ) && !json_is_null(sJ))
+			throw Exception("setSurface needs \"surface\": {...} or null");
+		surfaceFromJson(sJ);
+		json_t* rJ = json_object();
+		json_object_set_new(rJ, "version", json_integer(getSurfaceVersion()));
+		return rJ;
+	}
+
+	if (cmd == "listPresets") {
+		engine::Module* m = findModule(getInt(reqJ, "moduleId"));
+		if (!m->model)
+			throw Exception("Module has no model");
+		json_t* rJ = json_object();
+		json_object_set_new(rJ, "factory", listFilesJson(m->model->getFactoryPresetDirectory(), ".vcvm"));
+		json_object_set_new(rJ, "user", listFilesJson(m->model->getUserPresetDirectory(), ".vcvm"));
+		return rJ;
+	}
+
+	if (cmd == "loadPreset") {
+		engine::Module* m = findModule(getInt(reqJ, "moduleId"));
+		if (!m->model)
+			throw Exception("Module has no model");
+		std::string source = getString(reqJ, "source");
+		std::string dir;
+		if (source == "factory")
+			dir = m->model->getFactoryPresetDirectory();
+		else if (source == "user")
+			dir = m->model->getUserPresetDirectory();
+		else
+			throw Exception("\"source\" must be \"factory\" or \"user\"");
+		std::string name = getString(reqJ, "name");
+		if (!isSafeRelativeName(name, ".vcvm"))
+			throw Exception("Invalid preset name");
+		std::string path = system::join(dir, name);
+		if (!system::isFile(path))
+			throw Exception("Preset not found: %s", name.c_str());
+
+		app::ModuleWidget* mw = findModuleWidget(m->id);
+		if (mw) {
+			// Same as choosing the preset from the module's menu, including undo history
+			mw->loadAction(path);
+		}
+		else {
+			FILE* file = std::fopen(path.c_str(), "r");
+			if (!file)
+				throw Exception("Could not open preset %s", path.c_str());
+			DEFER({std::fclose(file);});
+			json_error_t error;
+			json_t* moduleJ = json_loadf(file, 0, &error);
+			if (!moduleJ)
+				throw Exception("Invalid preset JSON: %s", error.text);
+			DEFER({json_decref(moduleJ);});
+			engine::Module::jsonStripIds(moduleJ);
+			APP->engine->moduleFromJson(m, moduleJ);
+		}
+		return NULL;
+	}
+
 	if (cmd == "subscribe" || cmd == "unsubscribe") {
 		auto it = clients.find(connId);
 		if (it == clients.end())
@@ -362,7 +510,7 @@ static json_t* dispatch(int connId, const std::string& cmd, json_t* reqJ) {
 	if (cmd == "loadPatch") {
 		// Only patches under the user patches dir, by relative name
 		std::string name = getString(reqJ, "name");
-		if (name.empty() || name[0] == '/' || name.find("..") != std::string::npos || name.find('\\') != std::string::npos || !endsWith(name, ".vcv"))
+		if (!isSafeRelativeName(name, ".vcv"))
 			throw Exception("Invalid patch name");
 		std::string path = system::join(patchesDir(), name);
 		if (!system::isFile(path))
@@ -429,6 +577,10 @@ static void handleMessage(const Event& e) {
 
 /** Pushes module-list and param-value changes to subscribed clients. */
 static void scan() {
+	int version = getSurfaceVersion();
+	bool surfaceChanged = (version != lastSentSurfaceVersion);
+	lastSentSurfaceVersion = version;
+
 	bool anySubscribed = false;
 	for (auto& kv : clients)
 		anySubscribed = anySubscribed || kv.second.subscribed;
@@ -459,6 +611,14 @@ static void scan() {
 			json_t* evJ = json_object();
 			json_object_set_new(evJ, "event", json_string("modules"));
 			json_object_set_new(evJ, "patch", json_string(APP->patch->path.c_str()));
+			serverSend(kv.first, dump(evJ));
+			json_decref(evJ);
+		}
+
+		if (surfaceChanged) {
+			json_t* evJ = json_object();
+			json_object_set_new(evJ, "event", json_string("surface"));
+			json_object_set_new(evJ, "version", json_integer(version));
 			serverSend(kv.first, dump(evJ));
 			json_decref(evJ);
 		}

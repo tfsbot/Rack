@@ -1,5 +1,6 @@
 #pragma once
 #include <common.hpp>
+#include <jansson.h>
 
 
 namespace rack {
@@ -24,6 +25,13 @@ PRIVATE void init(bool ownPump);
 PRIVATE void destroy();
 /** Handles pending requests and sends param change events. Call once per UI frame. */
 PRIVATE void step();
+
+/** Returns a new reference to the touch surface layout to store in the patch, or NULL if there is none. Thread safe.
+Independent of init()/destroy(), so the final autosave after shutdown still includes it.
+*/
+PRIVATE json_t* surfaceToJson();
+/** Replaces the touch surface layout with one read from a patch (NULL clears it) and notifies clients. Thread safe. */
+PRIVATE void surfaceFromJson(json_t* surfaceJ);
 
 
 } // namespace remote

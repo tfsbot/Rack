@@ -254,7 +254,15 @@ int main(int argc, char* argv[]) {
 #endif
 
 	// Initialize patch
-	if (logger::wasTruncated() && osdialog_message(OSDIALOG_INFO, OSDIALOG_YES_NO, string::translate("standalone.crashed").c_str())) {
+	// An instrument that loses power mid-session looks to Rack like a crash, and the
+	// "clear your patch?" dialog would block startup (and the remote control service)
+	// until someone answers it. RACK_CRASH_PROMPT=0 skips it and reloads the autosave.
+	const char* crashPromptEnv = getenv("RACK_CRASH_PROMPT");
+	bool crashPrompt = !(crashPromptEnv && std::string(crashPromptEnv) == "0");
+	if (logger::wasTruncated() && !crashPrompt) {
+		WARN("Previous session ended without a clean exit; reloading the autosaved patch (RACK_CRASH_PROMPT=0)");
+	}
+	if (logger::wasTruncated() && crashPrompt && osdialog_message(OSDIALOG_INFO, OSDIALOG_YES_NO, string::translate("standalone.crashed").c_str())) {
 		// Do nothing, which leaves a blank patch
 	}
 	else {

@@ -274,6 +274,9 @@ Window::Window() {
 #endif
 	glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
 	glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+	// GLFW minimizes a fullscreen window whenever it loses focus. On the Pi (labwc,
+	// reached over VNC) that hides Rack as soon as the desktop or a click takes focus.
+	glfwWindowHint(GLFW_AUTO_ICONIFY, GLFW_FALSE);
 
 #if defined ARCH_MAC
 	glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);

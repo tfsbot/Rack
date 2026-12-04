@@ -466,9 +466,14 @@ static void processInput(Conn& c) {
 }
 
 
+/** Makes the fd non-blocking and close-on-exec. Without close-on-exec, programs Rack
+starts (xdg-open for a browser link, then the browser itself) inherit the listening
+socket and keep the port taken after Rack exits, so the next Rack can't listen. */
 static void setNonBlocking(int fd) {
 	int flags = fcntl(fd, F_GETFL, 0);
 	fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+	int fdFlags = fcntl(fd, F_GETFD, 0);
+	fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC);
 }
 
 

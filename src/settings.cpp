@@ -37,7 +37,9 @@ float rackBrightness = 1.0;
 float spotlightBrightness = 0.2;
 float spotlightRadius = 300.0;
 float haloBrightness = 0.25;
-bool allowCursorLock = true;
+// Off: locking warps the pointer back to the window centre every frame, which doesn't work
+// over VNC or with a touchscreen (the pointer never moves, so dragged knobs don't turn).
+bool allowCursorLock = false;
 KnobMode knobMode = KNOB_MODE_LINEAR;
 bool knobScroll = false;
 float knobLinearSensitivity = 0.001f;

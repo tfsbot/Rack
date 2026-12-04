@@ -46,6 +46,15 @@ static void fatalSignalHandler(int sig) {
 	// Ignore this signal to avoid recursion.
 	signal(sig, NULL);
 
+#if defined ARCH_LIN || defined ARCH_MAC
+	// Building the stack trace allocates, which isn't safe in a signal handler: if the crash
+	// happened inside malloc (e.g. it detected heap corruption), it waits forever on malloc's
+	// lock and Rack hangs instead of exiting. Make sure the process dies regardless, so it
+	// can be restarted.
+	signal(SIGALRM, SIG_DFL);
+	alarm(5);
+#endif
+
 	std::string stackTrace = system::getStackTrace();
 	FATAL("Fatal signal %d. Stack trace:\n%s", sig, stackTrace.c_str());
 

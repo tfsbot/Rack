@@ -301,6 +301,12 @@ Window::Window() {
 		glfwMaximizeWindow(win);
 	}
 	glfwShowWindow(win);
+	// RACK_FULLSCREEN=1 starts fullscreen, as on a dedicated instrument screen (F11 still toggles)
+	const char* fullScreenEnv = getenv("RACK_FULLSCREEN");
+	if (fullScreenEnv && std::string(fullScreenEnv) == "1") {
+		INFO("Starting fullscreen (RACK_FULLSCREEN=1)");
+		setFullScreen(true);
+	}
 
 	glfwSetWindowUserPointer(win, contextGet());
 	glfwSetInputMode(win, GLFW_LOCK_KEY_MODS, 1);

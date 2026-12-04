@@ -1,3 +1,13 @@
+Hi everybody,
+
+This is a build of VCV Rack compiled for Linux on ARM64, running on a Raspberry Pi that I've built into a module that sits in my Eurorack rig.
+
+On the module, a touchscreen gives me a simplified performance interface: sliders, buttons, and toggles mapped to the knobs and switches of the virtual modules. It's paired with an Expert Sleepers ES-8, and I wrote a module that routes the ES-8's inputs and outputs into VCV, so the Pi can send and receive both audio and control voltages and act as part of the signal flow in the rig.
+
+It also runs a VNC server, so I can connect wirelessly from my PC. From there I build the virtual patch in the normal VCV interface and set up the macros that I then perform with on the touchscreen.
+
+The goal is to let me try out Eurorack setups before I spend a lot of money on hardware.  I am happy to convert any closed source modules to run on this if given permission (looking at you, @Insruo) :).
+
 # VCV Rack
 
 *Rack* is the host application for the VCV virtual Eurorack modular synthesizer platform.

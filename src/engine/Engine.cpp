@@ -25,7 +25,8 @@ inline void cpuPause() {
 #if defined ARCH_X64
 	_mm_pause();
 #elif defined ARCH_ARM64
-	__yield();
+	// __yield() is a Clang builtin that GCC lacks, so emit the instruction directly
+	__asm__ volatile("yield");
 #endif
 }
 

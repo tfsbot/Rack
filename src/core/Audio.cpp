@@ -1,3 +1,4 @@
+#include <atomic>
 #include <mutex>
 #include <chrono>
 #include <thread>
@@ -622,6 +623,353 @@ struct AudioWidget : ModuleWidget {
 Model* modelAudio2 = createModel<Audio<2, 2>, AudioWidget<2, 2>>("AudioInterface2");
 Model* modelAudio8 = createModel<Audio<8, 8>, AudioWidget<8, 8>>("AudioInterface");
 Model* modelAudio16 = createModel<Audio<16, 16>, AudioWidget<16, 16>>("AudioInterface16");
+
+
+////////////////////
+// ES-8
+////////////////////
+
+/** Audio port for the ES-8 module. Records when the device last delivered audio, so a
+stalled stream (e.g. the ES-8 was unplugged) can be detected from the UI thread. */
+struct ES8Port : AudioPort<8, 4> {
+	std::atomic<double> lastCallbackTime{0.0};
+
+	ES8Port(Module* module) : AudioPort<8, 4>(module) {}
+
+	void processInput(const float* input, int inputStride, int frames) override {
+		lastCallbackTime = system::getTime();
+		AudioPort<8, 4>::processInput(input, inputStride, frames);
+	}
+};
+
+
+/** An Expert Sleepers ES-8 as a module: its 8 inputs go to the ES-8's 8 DC-coupled
+outputs, and the ES-8's 4 inputs come out of its 4 outputs. ±10 V in Rack is ±10 V
+at the jack (1.0 full scale = 10 V, as in Audio-8). The ES-8 is found and connected
+automatically, and reconnected if it's unplugged and plugged back in. */
+struct ES8 : Module {
+	enum ParamIds {
+		NUM_PARAMS
+	};
+	enum InputIds {
+		ENUMS(TO_ES8_INPUTS, 8),
+		NUM_INPUTS
+	};
+	enum OutputIds {
+		ENUMS(FROM_ES8_OUTPUTS, 4),
+		NUM_OUTPUTS
+	};
+	enum LightIds {
+		ENUMS(STATUS_LIGHT, 2),
+		NUM_LIGHTS
+	};
+
+	ES8Port port;
+	dsp::ClockDivider lightDivider;
+
+	// UI thread only
+	double nextSearchTime = 0.0;
+	double subscribeTime = 0.0;
+	bool searchFailedLogged = false;
+
+	ES8() : port(this) {
+		config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
+		for (int i = 0; i < 8; i++)
+			configInput(TO_ES8_INPUTS + i, string::f("To ES-8 output %d", i + 1));
+		for (int i = 0; i < 4; i++)
+			configOutput(FROM_ES8_OUTPUTS + i, string::f("From ES-8 input %d", i + 1));
+		configLight(STATUS_LIGHT, "ES-8 connection (green: streaming, red: not found)");
+		lightDivider.setDivision(512);
+	}
+
+	~ES8() {
+		// Close the stream before AudioPort is destroyed, as in Audio
+		port.setDeviceId(-1);
+	}
+
+	void onReset() override {
+		// Drop the current device; the next search reconnects to the ES-8
+		port.setDeviceId(-1);
+		nextSearchTime = 0.0;
+	}
+
+	void onSampleRateChange(const SampleRateChangeEvent& e) override {
+		port.engineInputBuffer.clear();
+		port.engineOutputBuffer.clear();
+	}
+
+	bool isStreaming() {
+		return port.getDevice() && system::getTime() - port.lastCallbackTime < 0.5;
+	}
+
+	static bool isES8Name(std::string name) {
+		name = string::lowercase(name);
+		return name.find("es-8") != std::string::npos
+			|| name.find("es8") != std::string::npos;
+	}
+
+	/** Connects to `deviceId` of `driverId` without opening the driver's default device first
+	(Port::setDriverId() would). */
+	void connect(int driverId, int deviceId) {
+		audio::Driver* driver = audio::getDriver(driverId);
+		if (!driver)
+			return;
+		port.setDeviceId(-1);
+		port.driver = driver;
+		port.driverId = driverId;
+		port.lastCallbackTime = system::getTime();
+		port.setDeviceId(deviceId);
+		subscribeTime = system::getTime();
+	}
+
+	/** Called from the UI thread. Finds and connects the ES-8 when no device is selected, and
+	reconnects it if its stream has stopped. A device the user picked from the menu is kept. */
+	void autoConnect() {
+		double now = system::getTime();
+
+		// A stream that stopped delivering audio (ES-8 unplugged) is dropped and searched for again
+		if (port.getDevice()) {
+			bool stalled = now - subscribeTime > 3.0 && now - port.lastCallbackTime > 3.0;
+			if (!stalled)
+				return;
+			INFO("ES-8: %s stopped responding, reconnecting", port.getDeviceName(port.getDeviceId()).c_str());
+			port.setDeviceId(-1);
+			nextSearchTime = now;
+		}
+
+		if (now < nextSearchTime)
+			return;
+		nextSearchTime = now + 2.0;
+
+		// Direct ALSA first (lowest latency, no resampling), then JACK, then PulseAudio
+		for (int driverId : {1, 4, 2}) {
+			audio::Driver* driver = audio::getDriver(driverId);
+			if (!driver)
+				continue;
+			std::vector<int> deviceIds;
+			try {
+				deviceIds = driver->getDeviceIds();
+			}
+			catch (Exception& e) {
+				continue;
+			}
+			// Prefer the raw hardware device ("hw:") over plugin devices of the same card
+			int found = -1;
+			for (int deviceId : deviceIds) {
+				std::string name;
+				try {
+					name = driver->getDeviceName(deviceId);
+				}
+				catch (Exception& e) {
+					continue;
+				}
+				if (!isES8Name(name))
+					continue;
+				if (found < 0 || name.find("hw:") != std::string::npos)
+					found = deviceId;
+			}
+			if (found < 0)
+				continue;
+
+			std::string name = driver->getDeviceName(found);
+			INFO("ES-8: connecting to %s (%s)", name.c_str(), driver->getName().c_str());
+			connect(driverId, found);
+			if (port.getDevice()) {
+				searchFailedLogged = false;
+				return;
+			}
+			// Couldn't open it (e.g. held by another program): try less often
+			WARN("ES-8: could not open %s", name.c_str());
+			nextSearchTime = now + 10.0;
+			return;
+		}
+
+		if (!searchFailedLogged) {
+			INFO("ES-8: not found, will keep looking");
+			searchFailedLogged = true;
+		}
+	}
+
+	void process(const ProcessArgs& args) override {
+		// Rack -> ES-8 outputs
+		if (port.deviceNumOutputs > 0) {
+			dsp::Frame<8> frame = {};
+			for (int i = 0; i < port.deviceNumOutputs; i++) {
+				frame.samples[i] = inputs[TO_ES8_INPUTS + i].getVoltageSum() / 10.f;
+			}
+			if (!port.engineInputBuffer.full())
+				port.engineInputBuffer.push(frame);
+		}
+
+		// ES-8 inputs -> Rack
+		if (!port.engineOutputBuffer.empty()) {
+			dsp::Frame<4> frame = port.engineOutputBuffer.shift();
+			for (int i = 0; i < 4; i++)
+				outputs[FROM_ES8_OUTPUTS + i].setVoltage(10.f * frame.samples[i]);
+		}
+		else {
+			for (int i = 0; i < 4; i++)
+				outputs[FROM_ES8_OUTPUTS + i].setVoltage(0.f);
+		}
+
+		if (lightDivider.process()) {
+			bool streaming = port.deviceNumOutputs > 0 || port.deviceNumInputs > 0;
+			lights[STATUS_LIGHT + 0].setBrightness(streaming);
+			lights[STATUS_LIGHT + 1].setBrightness(!streaming);
+		}
+	}
+
+	json_t* dataToJson() override {
+		json_t* rootJ = json_object();
+		json_object_set_new(rootJ, "audio", port.toJson());
+		return rootJ;
+	}
+
+	void dataFromJson(json_t* rootJ) override {
+		// Restore the saved device if it's present (keeps a device the user chose by hand).
+		// If it isn't, autoConnect() finds the ES-8 when it appears. Not Port::fromJson(),
+		// which opens the driver's default device first.
+		json_t* audioJ = json_object_get(rootJ, "audio");
+		if (!audioJ)
+			return;
+		json_t* driverJ = json_object_get(audioJ, "driver");
+		json_t* deviceNameJ = json_object_get(audioJ, "deviceName");
+		if (!driverJ || !deviceNameJ)
+			return;
+		int driverId = json_integer_value(driverJ);
+		std::string deviceName = json_string_value(deviceNameJ);
+		audio::Driver* driver = audio::getDriver(driverId);
+		if (!driver)
+			return;
+		try {
+			for (int deviceId : driver->getDeviceIds()) {
+				if (driver->getDeviceName(deviceId) == deviceName) {
+					connect(driverId, deviceId);
+					break;
+				}
+			}
+		}
+		catch (Exception& e) {
+			WARN("ES-8: could not restore %s: %s", deviceName.c_str(), e.what());
+		}
+		if (!port.getDevice())
+			return;
+		json_t* sampleRateJ = json_object_get(audioJ, "sampleRate");
+		if (sampleRateJ)
+			port.setSampleRate(json_number_value(sampleRateJ));
+		json_t* blockSizeJ = json_object_get(audioJ, "blockSize");
+		if (blockSizeJ)
+			port.setBlockSize(json_integer_value(blockSizeJ));
+	}
+};
+
+
+/** Panel text, drawn with NanoVG since panel SVGs can't contain text. */
+struct ES8Labels : widget::TransparentWidget {
+	ES8* module = NULL;
+
+	void draw(const DrawArgs& args) override {
+		std::shared_ptr<window::Font> font = APP->window->loadFont(asset::system("res/fonts/Nunito-Bold.ttf"));
+		if (!font)
+			return;
+		bool dark = settings::preferDarkPanels;
+		NVGcolor panelText = dark ? nvgRGB(0xd8, 0xd8, 0xd8) : nvgRGB(0x2a, 0x2a, 0x2a);
+		NVGcolor boxText = dark ? nvgRGB(0x2a, 0x2a, 0x2a) : nvgRGB(0xd8, 0xd8, 0xd8);
+
+		nvgSave(args.vg);
+		nvgFontFaceId(args.vg, font->handle);
+		nvgTextLetterSpacing(args.vg, 0.0);
+		nvgTextAlign(args.vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+		auto text = [&](float xMm, float yMm, float size, NVGcolor color, const std::string& s) {
+			nvgFontSize(args.vg, size);
+			nvgFillColor(args.vg, color);
+			Vec p = mm2px(Vec(xMm, yMm));
+			nvgText(args.vg, p.x, p.y, s.c_str(), NULL);
+		};
+
+		text(25.4, 8.6, 14, panelText, "ES-8");
+
+		static const float xs[4] = {7.81, 19.359, 30.909, 42.459};
+		text(25.4, 46.6, 8, panelText, "TO ES-8 OUTPUTS");
+		for (int i = 0; i < 4; i++) {
+			text(xs[i], 51.6, 8, panelText, string::f("%d", i + 1));
+			text(xs[i], 68.0, 8, panelText, string::f("%d", i + 5));
+		}
+		text(25.4, 87.2, 8, boxText, "FROM ES-8 INPUTS");
+		for (int i = 0; i < 4; i++)
+			text(xs[i], 93.8, 8, boxText, string::f("%d", i + 1));
+
+		// Connection state
+		std::string status = "PREVIEW";
+		if (module) {
+			if (module->isStreaming())
+				status = "CONNECTED";
+			else if (module->port.getDevice())
+				status = "WAITING FOR AUDIO";
+			else
+				status = "LOOKING FOR ES-8";
+		}
+		text(25.4, 115.6, 7, panelText, status);
+
+		nvgRestore(args.vg);
+		TransparentWidget::draw(args);
+	}
+};
+
+
+struct ES8Widget : ModuleWidget {
+	ES8Widget(ES8* module) {
+		setModule(module);
+		setPanel(createPanel(asset::system("res/Core/ES8.svg"), asset::system("res/Core/ES8-dark.svg")));
+
+		addChild(createWidget<ThemedScrew>(Vec(RACK_GRID_WIDTH, 0)));
+		addChild(createWidget<ThemedScrew>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
+		addChild(createWidget<ThemedScrew>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+		addChild(createWidget<ThemedScrew>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+
+		ES8Labels* labels = createWidget<ES8Labels>(Vec(0, 0));
+		labels->box.size = box.size;
+		labels->module = module;
+		addChild(labels);
+
+		addChild(createLightCentered<SmallLight<GreenRedLight>>(mm2px(Vec(38.0, 8.6)), module, ES8::STATUS_LIGHT));
+
+		AudioDisplay* display = createWidget<AudioDisplay>(mm2px(Vec(0.0, 13.039)));
+		display->box.size = mm2px(Vec(50.8, 29.021));
+		display->setAudioPort(module ? &module->port : NULL);
+		addChild(display);
+
+		static const float xs[4] = {7.81, 19.359, 30.909, 42.459};
+		for (int i = 0; i < 4; i++) {
+			addInput(createInputCentered<ThemedPJ301MPort>(mm2px(Vec(xs[i], 57.929)), module, ES8::TO_ES8_INPUTS + i));
+			addInput(createInputCentered<ThemedPJ301MPort>(mm2px(Vec(xs[i], 74.286)), module, ES8::TO_ES8_INPUTS + 4 + i));
+			addOutput(createOutputCentered<ThemedPJ301MPort>(mm2px(Vec(xs[i], 100.4)), module, ES8::FROM_ES8_OUTPUTS + i));
+		}
+	}
+
+	void step() override {
+		ES8* module = getModule<ES8>();
+		if (module)
+			module->autoConnect();
+		ModuleWidget::step();
+	}
+
+	void appendContextMenu(Menu* menu) override {
+		ES8* module = getModule<ES8>();
+
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createBoolMenuItem("Master audio module", "",
+			[=]() {return module->port.isMaster();},
+			[=](bool master) {module->port.setMaster(master);}
+		));
+		menu->addChild(createMenuItem("Reconnect ES-8", "",
+			[=]() {module->onReset();}
+		));
+	}
+};
+
+
+Model* modelES8 = createModel<ES8, ES8Widget>("ES8");
 
 
 } // namespace core

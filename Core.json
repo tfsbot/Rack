@@ -30,6 +30,14 @@
       ]
     },
     {
+      "slug": "ES8",
+      "name": "ES-8",
+      "description": "Expert Sleepers ES-8 over USB: 8 CV/audio outputs and 4 inputs, found and connected automatically",
+      "tags": [
+        "External"
+      ]
+    },
+    {
       "slug": "AudioInterface16",
       "name": "Audio 16",
       "description": "Sends audio and CV to/from an audio device",

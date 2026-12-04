@@ -8,6 +8,10 @@ It also runs a VNC server, so I can connect wirelessly from my PC. From there I 
 
 The goal is to let me try out Eurorack setups before I spend a lot of money on hardware.  I am happy to convert any closed source modules to run on this if given permission (looking at you, @Insruo) :).
 
+Thanks,
+
+Todd
+
 # VCV Rack
 
 *Rack* is the host application for the VCV virtual Eurorack modular synthesizer platform.

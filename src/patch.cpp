@@ -602,13 +602,9 @@ bool Manager::checkUnavailableModulesJson(json_t* rootJ) {
 	}
 
 	if (!pluginModuleSlugs.empty()) {
-		// Ask user to open browser
+		// Tell the user which modules are missing
 		std::string msg = string::f(string::translate("patch.unavailableModules"), string::join(pluginModuleSlugs, "\n"));
-		if (osdialog_message(OSDIALOG_WARNING, OSDIALOG_YES_NO, msg.c_str())) {
-			std::string url = "https://library.vcvrack.com/?modules=";
-			url += string::join(pluginModuleSlugs, ",");
-			system::openBrowser(url);
-		}
+		osdialog_message(OSDIALOG_WARNING, OSDIALOG_OK, msg.c_str());
 		return true;
 	}
 	return false;

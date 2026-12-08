@@ -37,7 +37,6 @@ const std::string APP_VERSION = TOSTRING(_RACK_VERSION);
 	const std::string APP_CPU = "arm64";
 	const std::string APP_CPU_NAME = "ARM64";
 #endif
-const std::string API_URL = "https://api.vcvrack.com";
 
 
 Exception::Exception(const char* format, ...) {

@@ -266,7 +266,6 @@ extern const std::string APP_OS;
 extern const std::string APP_OS_NAME;
 extern const std::string APP_CPU;
 extern const std::string APP_CPU_NAME;
-extern const std::string API_URL;
 
 
 } // namespace rack

@@ -23,7 +23,6 @@ bool restart = false;
 
 std::string language = "en";
 bool safeMode = false;
-std::string token;
 bool windowMaximized = false;
 math::Vec windowSize = math::Vec(1024, 720);
 math::Vec windowPos = math::Vec(NAN, NAN);
@@ -65,7 +64,6 @@ std::list<std::string> recentPatchPaths;
 bool cableAutoRotate = true;
 std::vector<NVGcolor> cableColors;
 std::vector<std::string> cableLabels;
-bool autoCheckUpdates = true;
 bool verifyHttpsCerts = true;
 bool showTipsOnLaunch = true;
 int tipIndex = -1;
@@ -73,7 +71,6 @@ BrowserSort browserSort = BROWSER_SORT_UPDATED;
 float browserZoom = -1.f;
 json_t* pluginSettingsJ = NULL;
 std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
-std::map<std::string, PluginWhitelist> moduleWhitelist;
 
 
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug) {
@@ -84,23 +81,6 @@ ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& modu
 	if (moduleIt == pluginIt->second.end())
 		return NULL;
 	return &moduleIt->second;
-}
-
-
-bool isModuleWhitelisted(const std::string& pluginSlug, const std::string& moduleSlug) {
-	auto pluginIt = moduleWhitelist.find(pluginSlug);
-	// All modules in a plugin are visible if plugin set is empty.
-	if (pluginIt == moduleWhitelist.end())
-		return true;
-	// All modules in a plugin are visible if plugin set is subscribed.
-	const PluginWhitelist& plugin = pluginIt->second;
-	if (plugin.subscribed)
-		return true;
-	// Check if plugin whitelist contains module
-	auto moduleIt = plugin.moduleSlugs.find(moduleSlug);
-	if (moduleIt == plugin.moduleSlugs.end())
-		return false;
-	return true;
 }
 
 
@@ -139,7 +119,6 @@ json_t* toJson() {
 	// Always disable safe mode when settings are saved.
 	json_object_set_new(rootJ, "safeMode", json_boolean(false));
 
-	json_object_set_new(rootJ, "token", json_string(token.c_str()));
 
 	json_object_set_new(rootJ, "windowMaximized", json_boolean(windowMaximized));
 
@@ -225,7 +204,6 @@ json_t* toJson() {
 
 	json_object_set_new(rootJ, "cableAutoRotate", json_boolean(cableAutoRotate));
 
-	json_object_set_new(rootJ, "autoCheckUpdates", json_boolean(autoCheckUpdates));
 
 	json_object_set_new(rootJ, "verifyHttpsCerts", json_boolean(verifyHttpsCerts));
 
@@ -274,27 +252,6 @@ json_t* toJson() {
 	}
 	json_object_set_new(rootJ, "moduleInfos", moduleInfosJ);
 
-	// moduleWhitelist
-	json_t* moduleWhitelistJ = json_object();
-	for (const auto& pluginPair : moduleWhitelist) {
-		const PluginWhitelist& plugin = pluginPair.second;
-		json_t* pluginJ;
-
-		// If plugin is subscribed, set to true, otherwise an array of module slugs.
-		if (plugin.subscribed) {
-			pluginJ = json_true();
-		}
-		else {
-			pluginJ = json_array();
-			for (const std::string& moduleSlug : plugin.moduleSlugs) {
-				json_array_append_new(pluginJ, json_stringn(moduleSlug.c_str(), moduleSlug.size()));
-			}
-		}
-
-		json_object_set_new(moduleWhitelistJ, pluginPair.first.c_str(), pluginJ);
-	}
-	json_object_set_new(rootJ, "moduleWhitelist", moduleWhitelistJ);
-
 	return rootJ;
 }
 
@@ -310,9 +267,6 @@ void fromJson(json_t* rootJ) {
 			safeMode = true;
 	}
 
-	json_t* tokenJ = json_object_get(rootJ, "token");
-	if (tokenJ)
-		token = json_string_value(tokenJ);
 
 	json_t* windowMaximizedJ = json_object_get(rootJ, "windowMaximized");
 	if (windowMaximizedJ)
@@ -495,9 +449,6 @@ void fromJson(json_t* rootJ) {
 	if (cableAutoRotateJ)
 		cableAutoRotate = json_boolean_value(cableAutoRotateJ);
 
-	json_t* autoCheckUpdatesJ = json_object_get(rootJ, "autoCheckUpdates");
-	if (autoCheckUpdatesJ)
-		autoCheckUpdates = json_boolean_value(autoCheckUpdatesJ);
 
 	json_t* verifyHttpsCertsJ = json_object_get(rootJ, "verifyHttpsCerts");
 	if (verifyHttpsCertsJ)
@@ -560,27 +511,6 @@ void fromJson(json_t* rootJ) {
 		}
 	}
 
-	moduleWhitelist.clear();
-	json_t* moduleWhitelistJ = json_object_get(rootJ, "moduleWhitelist");
-	if (moduleWhitelistJ) {
-		const char* pluginSlug;
-		json_t* pluginJ;
-		json_object_foreach(moduleWhitelistJ, pluginSlug, pluginJ) {
-			auto& plugin = moduleWhitelist[pluginSlug];
-
-			if (json_is_true(pluginJ)) {
-				plugin.subscribed = true;
-				continue;
-			}
-
-			size_t moduleIndex;
-			json_t* moduleJ;
-			json_array_foreach(pluginJ, moduleIndex, moduleJ) {
-				std::string moduleSlug = json_string_value(moduleJ);
-				plugin.moduleSlugs.insert(moduleSlug);
-			}
-		}
-	}
 }
 
 void save(std::string path) {

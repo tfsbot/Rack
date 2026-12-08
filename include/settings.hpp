@@ -33,8 +33,6 @@ extern bool restart;
 extern std::string language;
 /** Launches Rack without loading plugins or the autosave patch. Always set to false when settings are saved. */
 extern bool safeMode;
-/** vcvrack.com user token */
-extern std::string token;
 /** Whether the window is maximized */
 extern bool windowMaximized;
 /** Size of window in pixels */
@@ -89,7 +87,6 @@ extern std::list<std::string> recentPatchPaths;
 extern std::vector<NVGcolor> cableColors;
 extern std::vector<std::string> cableLabels;
 extern bool cableAutoRotate;
-extern bool autoCheckUpdates;
 extern bool verifyHttpsCerts;
 extern bool showTipsOnLaunch;
 extern int tipIndex;
@@ -117,18 +114,6 @@ extern std::map<std::string, std::map<std::string, ModuleInfo>> moduleInfos;
 */
 ModuleInfo* getModuleInfo(const std::string& pluginSlug, const std::string& moduleSlug);
 
-/** The VCV JSON API returns the data structure
-{pluginSlug: [moduleSlugs] or true}
-where "true" represents that the user is subscribed to the plugin (all modules and future modules).
-C++ isn't weakly typed, so we need the PluginWhitelist data structure to store this information.
-*/
-struct PluginWhitelist {
-	bool subscribed = false;
-	std::set<std::string> moduleSlugs;
-};
-extern std::map<std::string, PluginWhitelist> moduleWhitelist;
-
-bool isModuleWhitelisted(const std::string& pluginSlug, const std::string& moduleSlug);
 void resetCables();
 
 PRIVATE void init();

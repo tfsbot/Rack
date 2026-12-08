@@ -21,7 +21,6 @@
 #include <ui/common.hpp>
 #include <system.hpp>
 #include <string.hpp>
-#include <library.hpp>
 #include <network.hpp>
 #include <remote.hpp>
 
@@ -222,8 +221,6 @@ int main(int argc, char* argv[]) {
 	plugin::init();
 	INFO("Initializing browser");
 	app::browserInit();
-	INFO("Initializing library");
-	library::init();
 	if (!settings::headless) {
 		INFO("Initializing UI");
 		ui::init();
@@ -323,8 +320,6 @@ int main(int argc, char* argv[]) {
 		INFO("Destroying UI");
 		ui::destroy();
 	}
-	INFO("Destroying library");
-	library::destroy();
 	INFO("Destroying MIDI");
 	midi::destroy();
 	INFO("Destroying audio");

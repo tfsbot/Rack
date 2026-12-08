@@ -24,7 +24,6 @@
 #include <system.hpp>
 #include <plugin.hpp>
 #include <patch.hpp>
-#include <library.hpp>
 
 
 namespace rack {
@@ -45,19 +44,6 @@ struct MenuButton : ui::Button {
 			state = BND_ACTIVE;
 		bndMenuItem(args.vg, 0.0, 0.0, box.size.x, box.size.y, state, -1, text.c_str());
 		Widget::draw(args);
-	}
-};
-
-
-struct NotificationIcon : widget::Widget {
-	void draw(const DrawArgs& args) override {
-		nvgBeginPath(args.vg);
-		float radius = 4;
-		nvgCircle(args.vg, radius, radius, radius);
-		nvgFillColor(args.vg, nvgRGBf(1.0, 0.0, 0.0));
-		nvgFill(args.vg);
-		nvgStrokeColor(args.vg, nvgRGBf(0.5, 0.0, 0.0));
-		nvgStroke(args.vg);
 	}
 };
 
@@ -717,286 +703,11 @@ struct EngineButton : MenuButton {
 
 
 ////////////////////
-// Plugins
-////////////////////
-
-
-struct AccountPasswordField : ui::PasswordField {
-	ui::MenuItem* logInItem;
-	void onAction(const ActionEvent& e) override {
-		logInItem->doAction();
-	}
-};
-
-
-struct LogInItem : ui::MenuItem {
-	ui::TextField* emailField;
-	ui::TextField* passwordField;
-
-	void onAction(const ActionEvent& e) override {
-		std::string email = emailField->text;
-		std::string password = passwordField->text;
-		std::thread t([=] {
-			library::logIn(email, password);
-			library::checkUpdates();
-		});
-		t.detach();
-		e.unconsume();
-	}
-
-	void step() override {
-		text = string::translate("MenuBar.library.login");
-		rightText = library::loginStatus;
-		MenuItem::step();
-	}
-};
-
-
-struct SyncUpdatesItem : ui::MenuItem {
-	void step() override {
-		if (library::updateStatus != "") {
-			text = library::updateStatus;
-		}
-		else if (library::isSyncing) {
-			text = string::translate("MenuBar.library.updating");
-		}
-		else if (!library::hasUpdates()) {
-			text = string::translate("MenuBar.library.upToDate");
-		}
-		else {
-			text = string::translate("MenuBar.library.updateAll");
-		}
-
-		disabled = library::isSyncing || !library::hasUpdates();
-		MenuItem::step();
-	}
-
-	void onAction(const ActionEvent& e) override {
-		std::thread t([=] {
-			library::syncUpdates();
-		});
-		t.detach();
-		e.unconsume();
-	}
-};
-
-
-struct SyncUpdateItem : ui::MenuItem {
-	std::string slug;
-
-	void setUpdate(const std::string& slug) {
-		this->slug = slug;
-
-		auto it = library::updateInfos.find(slug);
-		if (it == library::updateInfos.end())
-			return;
-		library::UpdateInfo update = it->second;
-
-		text = update.name;
-	}
-
-	ui::Menu* createChildMenu() override {
-		auto it = library::updateInfos.find(slug);
-		if (it == library::updateInfos.end())
-			return NULL;
-		library::UpdateInfo update = it->second;
-
-		ui::Menu* menu = new ui::Menu;
-
-		if (update.minRackVersion != "") {
-			menu->addChild(createMenuLabel(string::f(string::translate("MenuBar.library.requiresRack"), update.minRackVersion)));
-		}
-
-		if (update.changelogUrl != "") {
-			std::string changelogUrl = update.changelogUrl;
-			menu->addChild(createMenuItem(string::translate("MenuBar.library.changelog"), "", [=]() {
-				system::openBrowser(changelogUrl);
-			}));
-		}
-
-		if (menu->children.empty()) {
-			delete menu;
-			return NULL;
-		}
-		return menu;
-	}
-
-	void step() override {
-		disabled = false;
-
-		if (library::isSyncing)
-			disabled = true;
-
-		auto it = library::updateInfos.find(slug);
-		if (it == library::updateInfos.end()) {
-			disabled = true;
-		}
-		else {
-			library::UpdateInfo update = it->second;
-
-			if (update.minRackVersion != "")
-				disabled = true;
-
-			if (update.downloaded) {
-				rightText = CHECKMARK_STRING;
-				disabled = true;
-			}
-			else if (slug == library::updateSlug) {
-				rightText = string::f("%.0f%%", library::updateProgress * 100.f);
-			}
-			else {
-				rightText = "";
-				plugin::Plugin* p = plugin::getPlugin(slug);
-				if (p) {
-					rightText += p->version + " → ";
-				}
-				rightText += update.version;
-			}
-		}
-
-		MenuItem::step();
-	}
-
-	void onAction(const ActionEvent& e) override {
-		std::thread t([=] {
-			library::syncUpdate(slug);
-		});
-		t.detach();
-		e.unconsume();
-	}
-};
-
-
-struct LibraryMenu : ui::Menu {
-	LibraryMenu() {
-		refresh();
-	}
-
-	void step() override {
-		// Refresh menu when appropriate
-		if (library::refreshRequested) {
-			library::refreshRequested = false;
-			refresh();
-		}
-		Menu::step();
-	}
-
-	void refresh() {
-		setChildMenu(NULL);
-		clearChildren();
-
-		if (settings::devMode) {
-			addChild(createMenuLabel(string::translate("MenuBar.library.devMode")));
-		}
-		else if (!library::isLoggedIn()) {
-			addChild(createMenuItem(string::translate("MenuBar.library.register"), "", [=]() {
-				system::openBrowser("https://vcvrack.com/login");
-			}));
-
-			ui::TextField* emailField = new ui::TextField;
-			emailField->placeholder = string::translate("MenuBar.library.email");
-			emailField->box.size.x = 240.0;
-			addChild(emailField);
-
-			AccountPasswordField* passwordField = new AccountPasswordField;
-			passwordField->placeholder = string::translate("MenuBar.library.password");
-			passwordField->box.size.x = 240.0;
-			passwordField->nextField = emailField;
-			emailField->nextField = passwordField;
-			addChild(passwordField);
-
-			LogInItem* logInItem = new LogInItem;
-			logInItem->emailField = emailField;
-			logInItem->passwordField = passwordField;
-			passwordField->logInItem = logInItem;
-			addChild(logInItem);
-		}
-		else {
-			addChild(createMenuItem(string::translate("MenuBar.library.logOut"), "", [=]() {
-				library::logOut();
-			}));
-
-			addChild(createMenuItem(string::translate("MenuBar.library.account"), "", [=]() {
-				system::openBrowser("https://vcvrack.com/account");
-			}));
-
-			addChild(createMenuItem(string::translate("MenuBar.library.browse"), "", [=]() {
-				system::openBrowser("https://library.vcvrack.com/");
-			}));
-
-			SyncUpdatesItem* syncItem = new SyncUpdatesItem;
-			syncItem->text = string::translate("MenuBar.library.updateAll");
-			addChild(syncItem);
-
-			if (!library::updateInfos.empty()) {
-				addChild(new ui::MenuSeparator);
-				addChild(createMenuLabel(string::translate("MenuBar.library.updates")));
-
-				for (auto& pair : library::updateInfos) {
-					SyncUpdateItem* updateItem = new SyncUpdateItem;
-					updateItem->setUpdate(pair.first);
-					addChild(updateItem);
-				}
-			}
-		}
-	}
-};
-
-
-struct LibraryButton : MenuButton {
-	NotificationIcon* notification;
-
-	LibraryButton() {
-		notification = new NotificationIcon;
-		addChild(notification);
-	}
-
-	void onAction(const ActionEvent& e) override {
-		ui::Menu* menu = createMenu<LibraryMenu>();
-		menu->cornerFlags = BND_CORNER_TOP;
-		menu->box.pos = getAbsoluteOffset(math::Vec(0, box.size.y));
-
-		// Check for updates when menu is opened
-		if (!settings::devMode) {
-			std::thread t([&]() {
-				system::setThreadName(string::translate("MenuBar.library"));
-				library::checkUpdates();
-			});
-			t.detach();
-		}
-	}
-
-	void step() override {
-		notification->box.pos = math::Vec(0, 0);
-		notification->visible = library::hasUpdates();
-
-		// Popup when updates finish downloading
-		if (library::restartRequested) {
-			library::restartRequested = false;
-			if (osdialog_message(OSDIALOG_INFO, OSDIALOG_OK_CANCEL, string::translate("MenuBar.library.restart").c_str())) {
-				APP->window->close();
-				settings::restart = true;
-			}
-		}
-
-		MenuButton::step();
-	}
-};
-
-
-////////////////////
 // Help
 ////////////////////
 
 
 struct HelpButton : MenuButton {
-	NotificationIcon* notification;
-
-	HelpButton() {
-		notification = new NotificationIcon;
-		addChild(notification);
-	}
-
 	void onAction(const ActionEvent& e) override {
 		ui::Menu* menu = createMenu();
 		menu->cornerFlags = BND_CORNER_TOP;
@@ -1031,26 +742,6 @@ struct HelpButton : MenuButton {
 		menu->addChild(createMenuItem(string::translate("MenuBar.help.changelog"), "", [=]() {
 			system::openBrowser("https://github.com/VCVRack/Rack/blob/v2/CHANGELOG.md");
 		}));
-
-		if (library::isAppUpdateAvailable()) {
-			menu->addChild(createMenuItem(string::f(string::translate("MenuBar.help.update"), APP_NAME), APP_VERSION + " → " + library::appVersion, [=]() {
-				system::openBrowser(library::appDownloadUrl);
-			}));
-		}
-		else if (!settings::autoCheckUpdates && !settings::devMode) {
-			menu->addChild(createMenuItem(string::f(string::translate("MenuBar.help.checkUpdate"), APP_NAME), "", [=]() {
-				std::thread t([&]() {
-					library::checkAppUpdate();
-				});
-				t.detach();
-			}, false, true));
-		}
-	}
-
-	void step() override {
-		notification->box.pos = math::Vec(0, 0);
-		notification->visible = library::isAppUpdateAvailable();
-		MenuButton::step();
 	}
 };
 
@@ -1135,10 +826,6 @@ struct MenuBar : widget::OpaqueWidget {
 		EngineButton* engineButton = new EngineButton;
 		engineButton->text = string::translate("MenuBar.engine");
 		layout->addChild(engineButton);
-
-		LibraryButton* libraryButton = new LibraryButton;
-		libraryButton->text = string::translate("MenuBar.library");
-		layout->addChild(libraryButton);
 
 		HelpButton* helpButton = new HelpButton;
 		helpButton->text = string::translate("MenuBar.help");

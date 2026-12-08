@@ -142,11 +142,6 @@ void Model::appendContextMenu(ui::Menu* menu, bool inBrowser) {
 
 	menu->addChild(new ui::MenuSeparator);
 
-	// VCV Library page
-	menu->addChild(createMenuItem(string::translate("Model.library"), "", [=]() {
-		system::openBrowser("https://library.vcvrack.com/" + plugin->slug + "/" + slug);
-	}));
-
 	// modularGridUrl
 	if (modularGridUrl != "") {
 		menu->addChild(createMenuItem(string::translate("Model.modularGrid"), "", [=]() {

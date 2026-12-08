@@ -457,14 +457,6 @@ struct ZoomButton : ui::ChoiceButton {
 };
 
 
-struct UrlButton : ui::Button {
-	std::string url;
-	void onAction(const ActionEvent& e) override {
-		system::openBrowser(url);
-	}
-};
-
-
 struct Browser : widget::OpaqueWidget {
 	ui::SequentialLayout* headerLayout;
 	BrowserSearchField* searchField;
@@ -544,12 +536,6 @@ struct Browser : widget::OpaqueWidget {
 		zoomButton->box.size.x = 100;
 		zoomButton->browser = this;
 		headerLayout->addChild(zoomButton);
-
-		UrlButton* libraryButton = new UrlButton;
-		libraryButton->box.size.x = 150;
-		libraryButton->text = string::translate("Browser.browseLibrary");
-		libraryButton->url = "https://library.vcvrack.com/";
-		headerLayout->addChild(libraryButton);
 
 		// Model container
 		modelScroll = new ui::ScrollWidget;
@@ -639,10 +625,6 @@ struct Browser : widget::OpaqueWidget {
 		// Filter moduleInfo setting if enabled is false
 		settings::ModuleInfo* mi = settings::getModuleInfo(model->plugin->slug, model->slug);
 		if (mi && !mi->enabled)
-			return false;
-
-		// Filter if not whitelisted by library
-		if (!settings::isModuleWhitelisted(model->plugin->slug, model->slug))
 			return false;
 
 		// Filter favorites

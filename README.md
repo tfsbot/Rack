@@ -1,4 +1,19 @@
+# VCV Rack for Vessel
 
+This is a modified version of [VCV Rack](https://github.com/VCVRack/Rack) Free for [Vessel](https://github.com/tfsbot/vessel), which turns a Raspberry Pi into a Eurorack module that runs Rack. The goal is to let you try out Eurorack setups before you spend money on hardware.
+
+Rack is made for a desktop computer with a mouse. In a Eurorack case it has to start by itself, survive having its power cut, and be played from a touchscreen or edited over VNC. That's why this version differs:
+
+- **Runs on the Pi:** it compiles with GCC on 64-bit ARM Linux.
+- **Touch control:** Rack serves a web page of faders, knobs, buttons and XY pads that you lay out yourself, for a touchscreen or any browser on your network. The layout is saved in the patch.
+- **ES-8 module:** connects Rack to the Expert Sleepers ES-8 by itself, so audio and CV reach the real jacks in your case.
+- **Starts unattended:** it can open fullscreen and skip the "clear your patch?" question after a power cut, and it exits instead of freezing if it crashes, so it can be restarted.
+- **Works over VNC and touch:** the mouse pointer isn't locked while you drag a knob by default, because that kept knobs from turning there.
+- **No VCV Library:** the menu, login and update checks are gone, because the Library has no plugins built for the Pi. Vessel comes with open-source plugins built from source instead.
+
+The changes are on the `pi-vessel` branch. This version isn't made or supported by VCV, so please report problems with it [here](https://github.com/tfsbot/vessel/issues), not to VCV. VCV's original README follows.
+
+---
 
 # VCV Rack
 
